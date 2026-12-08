@@ -945,3 +945,24 @@ test("disabled plugin does NOT block a protected push (sanity check)", async () 
     if (cleanup) await cleanup()
   }
 })
+// ---------------------------------------------------------------------------
+// Group 14 — shared policy extraction (PRESERVE)
+//
+// Restored verbatim from the original candidate: the OpenCode adapter must keep
+// exposing the same helpers, backed by the one shared implementation rather
+// than a second copy.
+// ---------------------------------------------------------------------------
+
+test("named and default exports are the same plugin", async () => {
+  const mod = await import("../src/block-master-push.ts")
+  assert.equal(mod.default, mod.BlockMasterPush)
+})
+
+test("block-master-push re-exports the shared policy and config helpers", async () => {
+  const policy = await import("../src/policy.ts")
+  const config = await import("../src/config.ts")
+  assert.equal(parseArgs, policy.parseArgs)
+  assert.equal(isProtectedPush, policy.isProtectedPush)
+  assert.equal(checkPushCommand, config.checkPushCommand)
+  assert.equal(getPluginStatus, config.getPluginStatus)
+})
