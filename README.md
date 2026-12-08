@@ -1,9 +1,9 @@
 # block-master-push
 
 A shell gate that aborts `git push` commands whose destination ref is `master`
-or `main`. It runs natively in **OpenCode**. The push policy, config lookup and
-status line are host-independent, so the same implementation can back another
-host adapter.
+or `main`. It runs natively in **OpenCode** and **Pi** from one shared policy:
+the host adapters are thin, and every decision, config lookup, and status line
+comes from the same code.
 
 ## What it does
 
@@ -22,6 +22,16 @@ host adapter.
 This is **not** a sandbox and does not claim to be a complete security boundary.
 See [Known limitations](#known-limitations-and-security) before relying on it.
 
+## Requirements
+
+- Node.js **22.19 or newer** (the version required by the Pi host package used
+  for types and integration tests).
+- OpenCode 2.x **or** Pi 1.8.0.
+
+The Pi host provides `@earendil-works/pi-coding-agent` at runtime. This
+repository declares it as a `devDependency` so the adapter can be type-checked
+and integration-tested without shipping a second copy.
+
 ## Install with OpenCode
 
 The plugin entry point is the default export of `src/block-master-push.ts`. It
@@ -33,12 +43,40 @@ path into this checkout or through the package/Git reference your OpenCode
 version supports. Use your OpenCode release's plugin loader syntax; this
 repository does not pin a configuration schema.
 
+## Install with Pi
+
+The Pi entry point is `src/pi-extension.ts`. It is **not** a single-file copy:
+it imports its sibling modules (`./config.ts`, `./policy.ts`), so point Pi at
+the file in this checkout rather than copying it alone.
+
+Quick test:
+
+```bash
+pi -e "$(pwd)/src/pi-extension.ts"
+```
+
+Persistent install: add the absolute path to the `extensions` array in your Pi
+settings (`~/.pi/agent/settings.json`):
+
+```json
+{
+  "extensions": ["/absolute/path/to/block-master-push/src/pi-extension.ts"]
+}
+```
+
+The Pi adapter subscribes to `tool_call` for the `bash` tool, reports status on
+`session_start`, clears it on `session_shutdown`, and registers the
+`/block-master-push` command.
+
 ## Configuration
 
 The allow-list config is read from, in order:
 
 1. `BLOCK_MASTER_PUSH_CONFIG` (absolute path to a JSON file).
 2. `${XDG_CONFIG_HOME:-~/.config}/opencode/block-master-push.json`.
+
+Both hosts deliberately share the existing `opencode` directory so the current
+OpenCode configuration keeps working for Pi users.
 
 ```json
 {
@@ -61,6 +99,8 @@ The allow-list config is read from, in order:
 - **OpenCode:** a banner is written to stdout when the plugin loads. Run
   `block-master-push status` or `__bmp_status__` as a shell command to report
   the current state.
+- **Pi:** the footer reports the status on `session_start` and the status is
+  cleared on `session_shutdown`. Run `/block-master-push` to see it.
 
 Active status looks like:
 
@@ -97,6 +137,14 @@ the host. The suite pins these limits instead of hiding them:
 
 ```bash
 pnpm install
-npm test        # gate policy, config and adapter behaviour
+npm test        # OpenCode and Pi behaviour, including the public Pi loader/runner
 npm run lint    # tsc --noEmit
 ```
+
+On pnpm 11 and newer every dependency with a build script needs an explicit
+approve-or-deny decision: an undecided one fails the install with
+`ERR_PNPM_IGNORED_BUILDS`. `pnpm-workspace.yaml` records both decisions.
+`msgpackr-extract` is approved. `protobufjs` is denied because its only install
+script prints an advisory version-scheme warning to stderr and writes no files,
+and the package ships a prebuilt `dist/`; skipping it leaves the installed code
+untouched.
