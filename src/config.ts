@@ -2,12 +2,13 @@
  * Filesystem, environment, and status configuration shared by both adapters.
  *
  * Every host adapter goes through this module, so config lookup, disabled
- * semantics, and status text exist once.
+ * semantics, the effective command check, and status text exist once.
  */
 
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { checkCommand } from "./policy.ts"
 
 const VERSION = "0.3.0"
 const COMMIT = "bc5d48f"
@@ -28,11 +29,11 @@ function defaultConfigPath(): string {
   return join(root, "opencode", "block-master-push.json")
 }
 
-export type AllowList =
+type AllowList =
   | { ok: true; extra: Set<string> }
   | { ok: false; reason: string }
 
-export function loadUserAllowList(): AllowList {
+function loadUserAllowList(): AllowList {
   const path = process.env[CONFIG_ENV_VAR] || defaultConfigPath()
   if (!existsSync(path)) return { ok: true, extra: new Set() }
 
@@ -89,4 +90,13 @@ export function formatStatus(status: PluginStatus = getPluginStatus()): string {
 /** The single rejection message used by both hosts. */
 export function blockedPushMessage(reason: string): string {
   return `Push to master/main blocked: ${reason}. Use a feature branch and open a PR instead.`
+}
+
+export function checkPushCommand(command: string): string | null {
+  if (command.trim().length === 0) return null
+
+  const allowList = loadUserAllowList()
+  if (!allowList.ok) return allowList.reason
+
+  return checkCommand(command, allowList.extra)
 }
