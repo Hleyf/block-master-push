@@ -1,11 +1,14 @@
 import type { Plugin } from "@opencode/plugin/promise/plugin"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
-import { readFileSync, existsSync } from "node:fs"
-import { join } from "node:path"
-import { homedir } from "node:os"
+import {
+  blockedPushMessage,
+  formatStatus,
+  getPluginStatus,
+  isDisabled,
+  loadUserAllowList,
+} from "./config.ts"
 
-const VERSION = "0.3.0"
-const COMMIT = "bc5d48f"
+export { getPluginStatus }
 
 const PROTECTED = new Set(["master", "main"])
 
@@ -46,63 +49,6 @@ const SAFE_OUTER_COMMANDS = new Set([
   "rmdir",
   "touch",
 ])
-
-const CONFIG_ENV_VAR = "BLOCK_MASTER_PUSH_CONFIG"
-
-function defaultConfigPath(): string {
-  const xdg = process.env.XDG_CONFIG_HOME
-  const root = xdg && xdg.length > 0 ? xdg : join(homedir(), ".config")
-  return join(root, "opencode", "block-master-push.json")
-}
-
-type AllowList =
-  | { ok: true; extra: Set<string> }
-  | { ok: false; reason: string }
-
-function loadUserAllowList(): AllowList {
-  const path = process.env[CONFIG_ENV_VAR] || defaultConfigPath()
-  if (!existsSync(path)) return { ok: true, extra: new Set() }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8"))
-  } catch {
-    return { ok: false, reason: `config file ${path} is malformed JSON` }
-  }
-
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, reason: `config file ${path} is not a JSON object` }
-  }
-
-  const extra = (parsed as { additionalAllowedOuterCommands?: unknown })
-    .additionalAllowedOuterCommands
-  if (extra === undefined) return { ok: true, extra: new Set() }
-  if (!Array.isArray(extra) || extra.some((entry) => typeof entry !== "string")) {
-    return {
-      ok: false,
-      reason: `config key 'additionalAllowedOuterCommands' in ${path} must be an array of strings`,
-    }
-  }
-
-  return { ok: true, extra: new Set(extra as string[]) }
-}
-
-export function getPluginStatus(): {
-  active: boolean
-  version: string
-  commit: string
-  reason?: string
-} {
-  if (process.env.BLOCK_MASTER_PUSH_DISABLED === "1") {
-    return {
-      active: false,
-      version: VERSION,
-      commit: COMMIT,
-      reason: "BLOCK_MASTER_PUSH_DISABLED=1",
-    }
-  }
-  return { active: true, version: VERSION, commit: COMMIT }
-}
 
 export function parseArgs(input: string): string[] {
   const out: string[] = []
@@ -251,13 +197,7 @@ export function checkPushCommand(command: string): string | null {
 export const BlockMasterPush: Plugin = {
   id: "block-master-push",
   setup: async (ctx) => {
-    const loadStatus = getPluginStatus()
-    console.log(
-      `[block-master-push: ${loadStatus.active ? "ACTIVE" : "INACTIVE"}] ` +
-        `v${loadStatus.version} @ ${loadStatus.commit}` +
-        (loadStatus.reason ? ` (${loadStatus.reason})` : "") +
-        ` — pushes to master/main are ${loadStatus.active ? "blocked" : "NOT blocked"}`
-    )
+    console.log(formatStatus())
 
     const reg = await ctx.tool.hook(
       "execute.before",
@@ -270,25 +210,14 @@ export const BlockMasterPush: Plugin = {
 
         const trimmed = cmd.trim()
         if (trimmed === "block-master-push status" || trimmed === "__bmp_status__") {
-          const status = getPluginStatus()
-          throw new ToolError({
-            message:
-              `[block-master-push: ${status.active ? "ACTIVE" : "INACTIVE"}] ` +
-              `v${status.version} @ ${status.commit}` +
-              (status.reason ? ` (${status.reason})` : "") +
-              ` — pushes to master/main are ${status.active ? "blocked" : "NOT blocked"}`,
-          })
+          throw new ToolError({ message: formatStatus() })
         }
 
-        if (process.env.BLOCK_MASTER_PUSH_DISABLED === "1") return
+        if (isDisabled()) return
 
         const reason = checkPushCommand(cmd)
         if (reason) {
-          throw new ToolError({
-            message:
-              `Push to master/main blocked: ${reason}. ` +
-              `Use a feature branch and open a PR instead.`,
-          })
+          throw new ToolError({ message: blockedPushMessage(reason) })
         }
       }
     )
