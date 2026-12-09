@@ -9,6 +9,12 @@ import {
   checkPushCommand,
   getPluginStatus,
 } from "../src/block-master-push.ts"
+import {
+  blockedPushMessage,
+  formatStatus,
+  getPluginStatus as getConfigStatus,
+  isDisabled,
+} from "../src/config.ts"
 
 // ---------------------------------------------------------------------------
 // Config file harness
@@ -807,6 +813,120 @@ test("self-test command shows INACTIVE when BLOCK_MASTER_PUSH_DISABLED=1", async
   }
 })
 
+// ---------------------------------------------------------------------------
+// Group 13 — extracted config/status seam (PRESERVE)
+//
+// The filesystem, environment and status work now lives in `src/config.ts` and
+// is shared. The OpenCode adapter must keep exposing `getPluginStatus` at its
+// original path and must render exactly the shared status and block messages.
+// ---------------------------------------------------------------------------
+
+test("adapter getPluginStatus re-export is the shared config implementation", () => {
+  assert.equal(getPluginStatus, getConfigStatus)
+})
+
+test("config override admits an extra outer command and still blocks a protected destination", (t) => {
+  const restore = withConfig(
+    JSON.stringify({ additionalAllowedOuterCommands: ["xargs"] })
+  )
+  t.after(restore)
+  assert.equal(checkPushCommand("xargs echo hi"), null)
+  assert.match(
+    checkPushCommand("git push origin master") ?? "",
+    /destination ref 'master'/
+  )
+})
+
+test("missing config keeps the built-in defaults", (t) => {
+  const restore = withConfig(null)
+  t.after(restore)
+  assert.equal(checkPushCommand("echo hi"), null)
+  assert.match(checkPushCommand("xargs echo hi") ?? "", NOT_ALLOWED)
+  assert.match(
+    checkPushCommand("git push origin master") ?? "",
+    /destination ref 'master'/
+  )
+})
+
+test("malformed config rejects safe and push commands with the malformed reason", (t) => {
+  const restore = withConfig("{ broken")
+  t.after(restore)
+  assert.match(checkPushCommand("echo hi") ?? "", /malformed/i)
+  assert.match(checkPushCommand("git push origin master") ?? "", /malformed/i)
+})
+
+test("formatStatus produces the exact setup banner line", async (t) => {
+  delete process.env.BLOCK_MASTER_PUSH_DISABLED
+  const captured: string[] = []
+  const originalLog = console.log
+  console.log = (...args: unknown[]) => {
+    captured.push(args.map((a) => String(a)).join(" "))
+  }
+  let cleanup: (() => Promise<void>) | undefined
+  try {
+    cleanup = await setupPlugin()
+  } finally {
+    console.log = originalLog
+  }
+  t.after(async () => {
+    if (cleanup) await cleanup()
+  })
+  assert.deepEqual(captured, [formatStatus()])
+})
+
+test("formatStatus produces the exact status command message", async () => {
+  delete process.env.BLOCK_MASTER_PUSH_DISABLED
+  const cleanup = await setupPlugin()
+  let message: string | undefined
+  try {
+    await capturedBefore!({
+      tool: "bash",
+      sessionID: "s",
+      callID: "c",
+      input: { command: "block-master-push status" },
+    })
+  } catch (error) {
+    message = (error as Error).message
+  } finally {
+    await cleanup()
+  }
+  assert.equal(message, formatStatus())
+})
+
+test("blockedPushMessage produces the exact protected-push rejection message", async () => {
+  delete process.env.BLOCK_MASTER_PUSH_DISABLED
+  const reason = "destination ref 'master' is protected"
+  const expected = `Push to master/main blocked: ${reason}. Use a feature branch and open a PR instead.`
+  assert.equal(blockedPushMessage(reason), expected)
+
+  const cleanup = await setupPlugin()
+  let message: string | undefined
+  try {
+    await capturedBefore!({
+      tool: "bash",
+      sessionID: "s",
+      callID: "c",
+      input: { command: "git push origin master" },
+    })
+  } catch (error) {
+    message = (error as Error).message
+  } finally {
+    await cleanup()
+  }
+  assert.equal(message, expected)
+})
+
+test("isDisabled follows BLOCK_MASTER_PUSH_DISABLED", () => {
+  delete process.env.BLOCK_MASTER_PUSH_DISABLED
+  assert.equal(isDisabled(), false)
+  process.env.BLOCK_MASTER_PUSH_DISABLED = "1"
+  try {
+    assert.equal(isDisabled(), true)
+  } finally {
+    delete process.env.BLOCK_MASTER_PUSH_DISABLED
+  }
+})
+
 test("disabled plugin does NOT block a protected push (sanity check)", async () => {
   process.env.BLOCK_MASTER_PUSH_DISABLED = "1"
   let cleanup: (() => Promise<void>) | undefined
@@ -824,4 +944,25 @@ test("disabled plugin does NOT block a protected push (sanity check)", async () 
     delete process.env.BLOCK_MASTER_PUSH_DISABLED
     if (cleanup) await cleanup()
   }
+})
+// ---------------------------------------------------------------------------
+// Group 14 — shared policy extraction (PRESERVE)
+//
+// Restored verbatim from the original candidate: the OpenCode adapter must keep
+// exposing the same helpers, backed by the one shared implementation rather
+// than a second copy.
+// ---------------------------------------------------------------------------
+
+test("named and default exports are the same plugin", async () => {
+  const mod = await import("../src/block-master-push.ts")
+  assert.equal(mod.default, mod.BlockMasterPush)
+})
+
+test("block-master-push re-exports the shared policy and config helpers", async () => {
+  const policy = await import("../src/policy.ts")
+  const config = await import("../src/config.ts")
+  assert.equal(parseArgs, policy.parseArgs)
+  assert.equal(isProtectedPush, policy.isProtectedPush)
+  assert.equal(checkPushCommand, config.checkPushCommand)
+  assert.equal(getPluginStatus, config.getPluginStatus)
 })
